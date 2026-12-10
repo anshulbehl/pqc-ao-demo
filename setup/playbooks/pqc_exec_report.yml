@@ -1,0 +1,100 @@
+---
+# Render the executive before/after report for a PQC remediation campaign.
+#
+# Combines three sources into one HTML page an executive can read:
+#   - the discovery (before) and verification (after) fleet report JSONs that
+#     discover_and_qualify published through the report server
+#   - the executive summary prose from the Orchestrator exec summary agent
+#   - the confidence reviewer's verdict and the remediation numbers
+#
+# The page lands next to the report sets on the report host and is included
+# by the archive playbook's fetch mode, so it can be viewed from anywhere
+# that can reach the AAP UI.
+#
+# Extra vars:
+#   pqc_exec_report_host   required. Inventory hostname of the report server
+#                          (passed through the job template extra vars;
+#                          missing means the play skips, '!all').
+#   pqc_exec_report_dir    report server root (default: /var/www/pqc-reports)
+#   pqc_exec_before_file   archived discovery report (default:
+#                          <dir>/discovery/profile-report.json)
+#   pqc_exec_after_file    post remediation report (default:
+#                          <dir>/profile-report.json)
+#   pqc_exec_summary_text  executive summary prose from the exec summary agent
+#   pqc_exec_final_state   final compliance positioning text from the agent
+#   pqc_reviewer_confidence  overall confidence from the reviewer agent
+#   pqc_risk_acceptable    risk acceptable flag from the reviewer agent
+#   pqc_applied_changes    applied change count from the remediation job
+#   pqc_applied_hosts      host count from the remediation job
+#
+# Safe to rerun; it only reads the report JSONs and rewrites the one HTML
+# file.
+
+- name: Render the PQC executive report
+  hosts: "{{ pqc_exec_report_host | default('!all') }}"
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Read the after report
+      ansible.builtin.slurp:
+        src: "{{ pqc_exec_after_file | default(pqc_exec_report_dir | default('/var/www/pqc-reports') ~ '/profile-report.json') }}"
+      register: _after_raw
+      failed_when: false
+
+    - name: Read the before report
+      ansible.builtin.slurp:
+        src: "{{ pqc_exec_before_file | default(pqc_exec_report_dir | default('/var/www/pqc-reports') ~ '/discovery/profile-report.json') }}"
+      register: _before_raw
+      failed_when: false
+
+    - name: Stop with a clear message when reports are missing
+      ansible.builtin.assert:
+        that:
+          - _after_raw.content is defined
+        fail_msg: >-
+          No post-remediation fleet report found at
+          {{ pqc_exec_report_dir | default('/var/www/pqc-reports') }}/profile-report.json.
+          Run the discover and verify jobs first.
+
+    - name: Parse the campaign data
+      ansible.builtin.set_fact:
+        _after: "{{ _after_raw.content | b64decode | from_json }}"
+        _before: "{{ (_before_raw.content | default('') | b64decode | from_json) if _before_raw.content is defined else {} }}"
+        _has_before: "{{ _before_raw.content is defined }}"
+
+    - name: Compute the headline numbers
+      ansible.builtin.set_fact:
+        _after_score: >-
+          {{ (((_after.hosts | map(attribute='summary.compliance_score') | map('float') | sum)
+                / (_after.hosts | length)) | round(1)) if _after.hosts else 'n/a' }}
+        _before_score: >-
+          {{ (((_before.hosts | map(attribute='summary.compliance_score') | map('float') | sum)
+                / (_before.hosts | length)) | round(1))
+             if (_has_before | bool and _before.hosts) else 'n/a' }}
+        _after_counts: "{{ _after.counts | default({}) }}"
+        _before_counts: "{{ _before.counts | default({}) }}"
+        _profiles: "{{ (_after.profiles | default([])) if (_after.profiles | default([])) else (_before.profiles | default([])) }}"
+        _hosts: "{{ _after.hosts | map(attribute='host') | list }}"
+
+    - name: Write the executive report
+      ansible.builtin.template:
+        src: templates/exec_report.html.j2
+        dest: "{{ pqc_exec_report_dir | default('/var/www/pqc-reports') }}/exec-report.html"
+        mode: "0644"
+
+    - name: Label the report for nginx
+      ansible.builtin.command:
+        argv:
+          - restorecon
+          - -Rv
+          - "{{ pqc_exec_report_dir | default('/var/www/pqc-reports') }}/exec-report.html"
+      changed_when: false
+      failed_when: false
+
+    - name: Show where the report landed
+      ansible.builtin.debug:
+        msg: >-
+          Executive report written to
+          {{ pqc_exec_report_dir | default('/var/www/pqc-reports') }}/exec-report.html
+          and served at http://{{ inventory_hostname }}:8080/exec-report.html

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PQC Remediation Campaign - Executive Report</title>
+<style>
+  :root { --ink:#1a1a2e; --muted:#6b7280; --card:#f8f9fb; --line:#e5e7eb;
+          --allow:#16a34a; --deny:#dc2626; --na:#9ca3af; --accent:#2563eb; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         color: var(--ink); margin: 0; background: #ffffff; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 40px 28px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 14px; margin-bottom: 28px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 32px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+  .card .value { font-size: 24px; font-weight: 650; margin-top: 6px; }
+  .card .value small { font-size: 13px; color: var(--muted); font-weight: 400; }
+  .score .value { color: var(--accent); }
+  h2 { font-size: 16px; margin: 34px 0 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  p, li { font-size: 14.5px; line-height: 1.6; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; }
+  th { background: var(--card); font-weight: 600; }
+  .chip { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; }
+  .chip.allow { background: var(--allow); }
+  .chip.deny { background: var(--deny); }
+  .chip.not_applicable { background: var(--na); }
+  .chip.deprecated { background: #d97706; }
+  .moved td { background: #fffbeb; }
+  .footer { margin-top: 40px; color: var(--muted); font-size: 12.5px; border-top: 1px solid var(--line); padding-top: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Post-Quantum Cryptography Remediation Campaign</h1>
+  <div class="sub">
+    Executive report &middot; Estate:
+    {%- for h in _hosts %} {{ h }}{{ ", " if not loop.last }}{%- endfor %}
+    &middot; Verification scanned {{ _after_counts.hosts | default(_hosts | length) }} hosts
+    &middot; Generated {{ _after.generated_at | default('') }}
+  </div>
+
+  <div class="cards">
+    <div class="card score">
+      <div class="label">Fleet readiness</div>
+      <div class="value">{{ _before_score if _has_before | bool else 'n/a' }} &rarr; {{ _after_score }} <small>percent</small></div>
+    </div>
+    <div class="card">
+      <div class="label">Changes applied</div>
+      <div class="value">{{ pqc_applied_changes | default('0') }} <small>on {{ pqc_applied_hosts | default('0') }} hosts</small></div>
+    </div>
+    <div class="card">
+      <div class="label">Reviewer confidence</div>
+      <div class="value">{{ pqc_reviewer_confidence | default('not scored') }} <small>of 100</small></div>
+    </div>
+    <div class="card">
+      <div class="label">Risk acceptable</div>
+      <div class="value">{{ (pqc_risk_acceptable | default('unknown') | string) }}</div>
+    </div>
+  </div>
+
+  <h2>Executive summary</h2>
+  <p>{{ pqc_exec_summary_text | default('No executive summary was recorded for this run.') }}</p>
+  {% if pqc_exec_final_state | default('') %}
+  <h2>Final compliance positioning</h2>
+  <p>{{ pqc_exec_final_state }}</p>
+  {% endif %}
+
+  <h2>Verdict movement, before to after</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Host</th>
+        <th>Profile</th>
+        <th>Before</th>
+        <th>After</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for h in _hosts %}
+      {% for p in _profiles %}
+      {% set before_v = _before.verdicts | default([])
+                        | selectattr('host', 'equalto', h)
+                        | selectattr('profile', 'equalto', p)
+                        | map(attribute='verdict') | list %}
+      {% set after_v = _after.verdicts | default([])
+                       | selectattr('host', 'equalto', h)
+                       | selectattr('profile', 'equalto', p)
+                       | map(attribute='verdict') | list %}
+      {% set b = before_v[0] if before_v else '-' %}
+      {% set a = after_v[0] if after_v else '-' %}
+      <tr class="{{ 'moved' if b != a else '' }}">
+        <td>{{ h }}</td>
+        <td>{{ p }}</td>
+        <td>{% if b != '-' %}<span class="chip {{ b }}">{{ b }}</span>{% else %}{{ b }}{% endif %}</td>
+        <td>{% if a != '-' %}<span class="chip {{ a }}">{{ a }}</span>{% else %}{{ a }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Host posture, after remediation</h2>
+  <table>
+    <thead>
+      <tr><th>Host</th><th>Readiness</th><th>Crypto-policy</th><th>First SSH key exchange</th></tr>
+    </thead>
+    <tbody>
+    {% for host in _after.hosts | default([]) %}
+      <tr>
+        <td>{{ host.host }}</td>
+        <td>{{ host.summary.compliance_score | default('n/a') }}%</td>
+        <td>{{ host.policy | default('n/a') }}</td>
+        <td>{{ (host.first_kex.name | default('n/a')) }}{% if host.first_kex.posture is defined %} ({{ host.first_kex.posture }}){% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="footer">
+    Generated by the PQC Discovery and Remediation workflow on Ansible Automation
+    Platform. Full reports: post-remediation set at the report server root,
+    discovery set under its discovery directory, CBOMs alongside each.
+    Scoring profiles: {{ _profiles | join(', ') }}.
+  </div>
+</div>
+</body>
+</html>
