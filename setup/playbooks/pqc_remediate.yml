@@ -94,6 +94,7 @@
             paths:
               - /etc/pki/tls/certs
               - /etc/pki/tls/private
+              - /etc/ssl/certs
             patterns: "{{ pqc_cert_quarantine }}"
             file_type: file
           register: _quarantine_find
