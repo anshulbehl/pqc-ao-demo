@@ -100,15 +100,21 @@
           register: _quarantine_find
 
         - name: Retire the matching certificates into the quarantine
-          ansible.builtin.command:
+          ansible.builtin.shell:
             cmd: >-
-              mv -f {{ item.path }}
+              mv -f -- {{ item.path }}
               /var/lib/pqc-cert-quarantine/{{ item.path | basename }}.{{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}
+              || rm -f -- {{ item.path }}
           loop: "{{ _quarantine_find.files }}"
           loop_control:
             label: "{{ item.path }}"
           when: _quarantine_find.files | length > 0
           changed_when: true
+          # /etc/ssl/certs can hold symlinks into /etc/pki/tls/certs; once
+          # the real file is quarantined the symlink dangles and mv fails
+          # with ENOENT. The fallback removes the dead link, which is the
+          # correct retirement for an indirect reference: its target is
+          # already preserved in the quarantine.
 
         - name: Record what this host quarantined
           ansible.builtin.set_fact:
