@@ -64,3 +64,5 @@
       pqc_remediation_results: "{{ pqc_remediation_results | default({}) }}"
       pqc_staged_changes: "{{ pqc_staged_changes | default(0) | int }}"
       pqc_staged_hosts: "{{ pqc_staged_hosts | default(0) | int }}"
+      pqc_cert_quarantined: "{{ pqc_cert_quarantined | default([]) }}"
+      pqc_cert_quarantined_count: "{{ pqc_cert_quarantined | default([]) | length }}"

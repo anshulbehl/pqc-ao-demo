@@ -33,6 +33,18 @@
 #   ${node.artifacts.pqc_staged_hosts}         hosts with at least one
 #   ${node.artifacts.pqc_dry_run}              whether this run changed anything
 #   ${node.artifacts.pqc_scope}                risk class scope
+#
+# Optional certificate quarantine, enabled only when the caller passes
+# patterns (the workflow's apply node does):
+#   pqc_cert_quarantine   list of glob patterns of unused classical
+#                         certificates to retire. Matching files under the
+#                         standard PKI directories are moved to
+#                         /var/lib/pqc-cert-quarantine/, never deleted. This
+#                         is the compensating control for certificates that
+#                         cannot be reissued until a PQC CA exists; live
+#                         production certificates must never be listed.
+#   ${node.artifacts.pqc_cert_quarantined}     files retired this run
+#   ${node.artifacts.pqc_cert_quarantined_count} count
 
 - name: PQC pre-remediation discovery
   hosts: "{{ pqc_target | default('all') }}"
@@ -66,6 +78,42 @@
       when: pqc_scope | default('all') in ['caution', 'all']
 
   post_tasks:
+    - name: Quarantine unused classical certificates when patterns are set
+      when:
+        - pqc_cert_quarantine | default([]) | length > 0
+        - not (pqc_dry_run | default(true) | bool)
+      block:
+        - name: Ensure the quarantine directory exists
+          ansible.builtin.file:
+            path: /var/lib/pqc-cert-quarantine
+            state: directory
+            mode: "0700"
+
+        - name: Find the matching files under the PKI directories
+          ansible.builtin.find:
+            paths:
+              - /etc/pki/tls/certs
+              - /etc/pki/tls/private
+            patterns: "{{ pqc_cert_quarantine }}"
+            file_type: file
+          register: _quarantine_find
+
+        - name: Retire the matching certificates into the quarantine
+          ansible.builtin.command:
+            cmd: >-
+              mv -f {{ item.path }}
+              /var/lib/pqc-cert-quarantine/{{ item.path | basename }}.{{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}
+          loop: "{{ _quarantine_find.files }}"
+          loop_control:
+            label: "{{ item.path }}"
+          when: _quarantine_find.files | length > 0
+          changed_when: true
+
+        - name: Record what this host quarantined
+          ansible.builtin.set_fact:
+            pqc_cert_quarantined: >-
+              {{ _quarantine_find.files | map(attribute='path') | list }}
+
     - name: Mark this host as remediated in this run
       ansible.builtin.set_fact:
         pqc_remediation_ran: true
