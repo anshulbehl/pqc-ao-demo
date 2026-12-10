@@ -35,6 +35,7 @@
 
   tasks:
     - name: Install nginx
+      when: pqc_seed_nginx | default(false) | bool
       ansible.builtin.package:
         name: nginx
         state: present
@@ -54,9 +55,9 @@
           - openssl
           - genrsa
           - -out
-          - "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/{{ inventory_hostname }}.key"
+          - "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/pqc-demo-key.pem"
           - "2048"
-        creates: "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/{{ inventory_hostname }}.key"
+        creates: "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/pqc-demo-key.pem"
 
     - name: Generate the self-signed classical certificate
       ansible.builtin.command:
@@ -66,26 +67,27 @@
           - -x509
           - -new
           - -key
-          - "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/{{ inventory_hostname }}.key"
+          - "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/pqc-demo-key.pem"
           - -out
-          - "{{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/{{ inventory_hostname }}.pem"
+          - "{{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/pqc-demo.pem"
           - -days
           - "365"
           - -subj
-          - "/CN={{ inventory_hostname }}"
-        creates: "{{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/{{ inventory_hostname }}.pem"
+          - "/CN=pqc-demo.{{ inventory_hostname }}"
+        creates: "{{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/pqc-demo.pem"
 
     - name: Set the key and certificate modes
       ansible.builtin.file:
         path: "{{ item.path }}"
         mode: "{{ item.mode }}"
       loop:
-        - path: "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/{{ inventory_hostname }}.key"
+        - path: "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/pqc-demo-key.pem"
           mode: "0600"
-        - path: "{{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/{{ inventory_hostname }}.pem"
+        - path: "{{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/pqc-demo.pem"
           mode: "0644"
 
     - name: Deploy the nginx vhost with TLS 1.2 and the classical certificate
+      when: pqc_seed_nginx | default(false) | bool
       ansible.builtin.copy:
         dest: "{{ pqc_seed_nginx_conf | default('/etc/nginx/conf.d/pqc-demo.conf') }}"
         mode: "0644"
@@ -97,18 +99,20 @@
               listen 443 ssl;
               server_name {{ inventory_hostname }};
 
-              ssl_certificate     {{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/{{ inventory_hostname }}.pem;
-              ssl_certificate_key {{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/{{ inventory_hostname }}.key;
+              ssl_certificate     {{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/pqc-demo.pem;
+              ssl_certificate_key {{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}/pqc-demo-key.pem;
               ssl_protocols       TLSv1.2;
           }
       register: _seed_nginx_conf
 
     - name: Validate the nginx configuration
+      when: pqc_seed_nginx | default(false) | bool
       ansible.builtin.command:
         argv: [nginx, -t]
       changed_when: false
 
     - name: Enable and reload nginx
+      when: pqc_seed_nginx | default(false) | bool
       ansible.builtin.systemd:
         name: nginx
         state: reloaded
@@ -118,7 +122,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ inventory_hostname }} seeded: classical RSA certificate at
-          {{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/{{ inventory_hostname }}.pem and
+          {{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}/pqc-demo.pem and
           a TLS 1.2 nginx vhost at
           {{ pqc_seed_nginx_conf | default('/etc/nginx/conf.d/pqc-demo.conf') }}.
           Removed by the revert playbook.
