@@ -16,3 +16,7 @@ context/
 .claude/
 .openchamber/
 CLAUDE.md
+
+# Report files fetched from the report server through the archive
+# playbook's fetch mode. Local artifacts, not repo content.
+reports-download/
