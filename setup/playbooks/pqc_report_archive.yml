@@ -104,7 +104,6 @@
             patterns:
               - profile-report.html
               - profile-report.json
-              - exec-report.html
               - '*.cbom.json'
               - drift.json
               - profiles
@@ -179,6 +178,7 @@
             patterns:
               - profile-report.html
               - profile-report.json
+              - exec-report.html
             recurse: true
             file_type: file
           register: _fetch_items
