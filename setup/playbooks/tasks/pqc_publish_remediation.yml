@@ -67,7 +67,7 @@
       # The quarantine facts live on the remediated hosts, not on localhost.
       pqc_cert_quarantined: >-
         {{ (pqc_remediation_results | default({}) | dict2items | map(attribute='key') | list)
-           | map('extract', hostvars, 'pqc_cert_quarantined', []) | map('default', []) | flatten }}
+           | map('extract', hostvars, ['pqc_cert_quarantined', []]) | map('default', []) | flatten }}
       pqc_cert_quarantined_count: >-
         {{ ((pqc_remediation_results | default({}) | dict2items | map(attribute='key') | list)
-           | map('extract', hostvars, 'pqc_cert_quarantined', []) | map('default', []) | flatten) | length }}
+           | map('extract', hostvars, ['pqc_cert_quarantined', []]) | map('default', []) | flatten) | length }}
