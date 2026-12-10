@@ -19,18 +19,29 @@
 #                             and the current set (full demo reset).
 #   pqc_report_archive_phase  phase directory name (default: discovery)
 #   pqc_report_archive_dir    report server root (default: /var/www/pqc-reports)
-#   pqc_report_archive_host   inventory host that serves the reports
-#                             (default: rhel02.neuromancer.io)
+#   pqc_report_archive_host   required. Inventory hostname that serves the
+#                             reports; pass it through the job template
+#                             extra vars so no environment hostname is
+#                             committed to this repository.
 #
 # Runs on the report host only and touches nothing outside
 # pqc_report_archive_dir. Safe to rerun, including when the root is empty.
 
 - name: Manage PQC report sets on the report host
-  hosts: "{{ pqc_report_archive_host | default('rhel02.neuromancer.io') }}"
+  hosts: "{{ pqc_report_archive_host | default('') }}"
   become: true
   gather_facts: false
 
   tasks:
+    - name: Require the report host
+      ansible.builtin.assert:
+        that:
+          - pqc_report_archive_host | default('') | length > 0
+        fail_msg: >-
+          Pass the inventory hostname of the report server as
+          pqc_report_archive_host, for example through the job template
+          extra vars.
+
     - name: Validate the archive mode
       ansible.builtin.assert:
         that:
