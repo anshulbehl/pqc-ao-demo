@@ -66,16 +66,16 @@
     - name: Compute the headline numbers
       ansible.builtin.set_fact:
         _after_score: >-
-          {{ (((_after.hosts | map(attribute='summary.compliance_score') | map('float') | sum)
+          {{ (((_after.hosts | map(attribute='host.summary.compliance_score') | map('float') | sum)
                 / (_after.hosts | length)) | round(1)) if _after.hosts else 'n/a' }}
         _before_score: >-
-          {{ (((_before.hosts | map(attribute='summary.compliance_score') | map('float') | sum)
+          {{ (((_before.hosts | map(attribute='host.summary.compliance_score') | map('float') | sum)
                 / (_before.hosts | length)) | round(1))
              if (_has_before | bool and _before.hosts) else 'n/a' }}
         _after_counts: "{{ _after.counts | default({}) }}"
         _before_counts: "{{ _before.counts | default({}) }}"
         _profiles: "{{ (_after.profiles | default([])) if (_after.profiles | default([])) else (_before.profiles | default([])) }}"
-        _hosts: "{{ _after.hosts | map(attribute='host') | list }}"
+        _hosts: "{{ _after.hosts | map(attribute='host.name') | list }}"
 
     - name: Write the executive report
       ansible.builtin.template:

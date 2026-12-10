@@ -110,10 +110,10 @@
     <tbody>
     {% for host in _after.hosts | default([]) %}
       <tr>
-        <td>{{ host.host }}</td>
-        <td>{{ host.summary.compliance_score | default('n/a') }}%</td>
-        <td>{{ host.policy | default('n/a') }}</td>
-        <td>{{ (host.first_kex.name | default('n/a')) }}{% if host.first_kex.posture is defined %} ({{ host.first_kex.posture }}){% endif %}</td>
+        <td>{{ host.host.name }}</td>
+        <td>{{ host.host.summary.compliance_score | default('n/a') }}%</td>
+        <td>{{ host.host.policy | default('n/a') }}</td>
+        <td>{{ (host.host.first_kex.name | default('n/a')) }}{% if host.host.first_kex.posture is defined %} ({{ host.host.first_kex.posture }}){% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
