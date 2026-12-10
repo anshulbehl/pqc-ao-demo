@@ -15,7 +15,10 @@
 # Extra vars:
 #   pqc_report_archive_mode   archive | clean (default: archive)
 #                             archive moves the current set into the phase
-#                             directory; clean removes the phase directories
+#                             directory, which always holds the latest set
+#                             of that phase: a rerun replaces it wholesale,
+#                             so move-after-move cannot fail on an existing
+#                             directory. clean removes the phase directories
 #                             and the current set (full demo reset).
 #   pqc_report_archive_phase  phase directory name (default: discovery)
 #   pqc_report_archive_dir    report server root (default: /var/www/pqc-reports)
@@ -28,7 +31,9 @@
 # pqc_report_archive_dir. Safe to rerun, including when the root is empty.
 
 - name: Manage PQC report sets on the report host
-  hosts: "{{ pqc_report_archive_host | default('') }}"
+  # '!all' matches no host, so a missing report host variable skips the
+  # play instead of archiving anywhere unexpected.
+  hosts: "{{ pqc_report_archive_host | default('!all') }}"
   become: true
   gather_facts: false
 
@@ -108,6 +113,27 @@
               No published report set found under
               {{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}.
               Nothing archived.
+
+        - name: Validate the archive phase name
+          when: _report_items.files | length > 0
+          ansible.builtin.assert:
+            that:
+              - pqc_report_archive_phase | default('discovery') | length > 0
+              - pqc_report_archive_phase | default('discovery') not in ['.', '..']
+              - "'/' not in (pqc_report_archive_phase | default('discovery'))"
+            fail_msg: >-
+              pqc_report_archive_phase must be a simple directory name:
+              non-empty, no slashes, not . or ...
+
+        # The phase directory always holds the latest set of that phase, so
+        # a rerun replaces it wholesale. Without this, moving a directory
+        # (for example profiles/) onto an existing one fails and leaves a
+        # mixed set behind.
+        - name: Remove the previous phase directory
+          when: _report_items.files | length > 0
+          ansible.builtin.file:
+            path: "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}/{{ pqc_report_archive_phase | default('discovery') }}"
+            state: absent
 
         - name: Create the phase directory
           when: _report_items.files | length > 0
