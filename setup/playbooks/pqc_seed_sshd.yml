@@ -1,0 +1,54 @@
+---
+# Seed the classical-only SSH key exchange drop-in used by the PQC demo.
+#
+# Writes /etc/ssh/sshd_config.d/50-pqc-seed.conf with a classical-only
+# KexAlgorithms list. The remediation job's hybrid-first hardening file
+# (50-pqc-hardening.conf, alphabetically first) overrides it when applied,
+# which is the designed seed-then-remediate pairing of the demo. The revert
+# playbook removes this drop-in.
+#
+# Every algorithm listed is an sshd default on RHEL 9, so sshd -t passes and
+# existing automation connections (including the controller's own) keep
+# working while the PQC readiness rules fail by design.
+#
+# Idempotent. Removal: setup/playbooks/pqc_revert.yml (50-pqc-seed.conf is
+# in its removal list).
+#
+# Extra vars:
+#   pqc_seed_hosts   required. Host or comma pattern, passed through the job
+#                    template (missing means the play skips, '!all').
+
+- name: Seed the classical SSH KEX drop-in
+  hosts: "{{ pqc_seed_hosts | default('!all') }}"
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Deploy the classical-only KEX drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/50-pqc-seed.conf
+        mode: "0600"
+        content: |
+          # PQC demo seeded state: classical key exchange only.
+          # Fails the pqc_sshd_kex_* rules by design; the remediation
+          # job's 50-pqc-hardening.conf overrides it.
+          KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha256
+      register: _seed_sshd_conf
+
+    - name: Validate the sshd configuration
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      changed_when: false
+
+    - name: Reload sshd to apply the seeded KEX
+      ansible.builtin.systemd:
+        name: sshd
+        state: reloaded
+      when: _seed_sshd_conf is changed
+
+    - name: Show the seeded state
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} seeded: classical-only SSH KEX at
+          /etc/ssh/sshd_config.d/50-pqc-seed.conf. Removed by the revert
+          playbook; overridden by the remediation's hardening drop-in.
