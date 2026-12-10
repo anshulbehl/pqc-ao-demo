@@ -1,0 +1,209 @@
+---
+# Seed the vulnerable PQC demo fleet.
+#
+# Reproduces Nuno Martins' AAP demo seeded state on RHEL 9 hosts:
+#   - classical RSA self-signed certificates in /etc/pki and in an nginx vhost
+#   - sshd KexAlgorithms explicitly classical (no PQC hybrid, deterministic
+#     failure of the sshd KEX rules instead of relying on distro defaults)
+#   - crypto-policy DEFAULT without a PQC subpolicy
+#   - RPM multisig plugin absent (deterministic failure of the RPM rules)
+#   - one healthy host, excluded from seeding, so routing shows a mixed fleet
+#
+# The fleet score target (baseline near 28 percent, post-remediation near 57
+# percent, mirroring the AAP demo transcript) is tuned with the number of
+# failing rules per host; see docs/plan/pqc-ao-demo-plan.md section 8.4.
+#
+# Host variable pqc_seed_profile:
+#   vulnerable  (default) seed the weaknesses above
+#   healthy     remove any seeded state and leave the platform defaults
+#               (use a RHEL 10.1+ host, which enables PQC out of the box)
+#
+# Usage:
+#   ansible-playbook setup/seed_fleet.yml -i <inventory> --limit <group>
+#
+# Everything is idempotent: a second run changes nothing.
+
+- name: Seed the PQC demo fleet
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    pqc_seed_profile: vulnerable
+
+    # Deterministic classical-only KEX list. Every algorithm here is in the
+    # RHEL 9 sshd default set, so the automation controller keeps working
+    # while the PQC readiness rules fail: no mlkem or sntrup anywhere.
+    pqc_seed_kex_algorithms:
+      - curve25519-sha256
+      - curve25519-sha256@libssh.org
+      - ecdh-sha2-nistp256
+      - ecdh-sha2-nistp384
+      - diffie-hellman-group-exchange-sha256
+      - diffie-hellman-group14-sha256
+
+    pqc_seed_sshd_dropin: /etc/ssh/sshd_config.d/50-pqc-seed.conf
+    pqc_seed_nginx_conf: /etc/nginx/conf.d/pqc-demo.conf
+    pqc_seed_cert_dir: /etc/pki/tls/certs
+    pqc_seed_key_dir: /etc/pki/tls/private
+
+  tasks:
+    - name: Show the seeding profile for this host
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}: profile {{ pqc_seed_profile }},
+          groups {{ group_names | join(', ') }}
+
+    - name: Remove seeded weaknesses from the healthy host
+      when: pqc_seed_profile == 'healthy'
+      block:
+        - name: Remove the seeded sshd drop-in if present
+          ansible.builtin.file:
+            path: "{{ pqc_seed_sshd_dropin }}"
+            state: absent
+          register: _healthy_sshd
+
+        - name: Reload sshd when the drop-in was removed
+          ansible.builtin.systemd:
+            name: sshd
+            state: reloaded
+          when: _healthy_sshd.changed
+
+        - name: Remove the seeded nginx vhost if present
+          ansible.builtin.file:
+            path: "{{ pqc_seed_nginx_conf }}"
+            state: absent
+          register: _healthy_nginx
+
+        - name: Reload nginx when the vhost was removed
+          ansible.builtin.systemd:
+            name: nginx
+            state: reloaded
+          when:
+            - _healthy_nginx.changed
+            - ansible_facts.services['nginx.service'] is defined
+            - ansible_facts.services['nginx.service'].state == 'running'
+
+    - name: Seed weaknesses on vulnerable hosts
+      when: pqc_seed_profile == 'vulnerable'
+      block:
+        - name: Install nginx
+          ansible.builtin.package:
+            name: nginx
+            state: present
+
+        - name: Ensure cert directories exist
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - "{{ pqc_seed_cert_dir }}"
+            - "{{ pqc_seed_key_dir }}"
+
+        - name: Generate classical RSA private key
+          community.crypto.openssl_privatekey:
+            path: "{{ pqc_seed_key_dir }}/{{ inventory_hostname }}.key"
+            type: RSA
+            size: 2048
+            mode: "0600"
+
+        - name: Generate CSR for the classical certificate
+          community.crypto.openssl_csr:
+            path: /tmp/{{ inventory_hostname }}.csr
+            privatekey_path: "{{ pqc_seed_key_dir }}/{{ inventory_hostname }}.key"
+            common_name: "{{ inventory_hostname }}"
+            subject_alt_name:
+              - "DNS:{{ inventory_hostname }}"
+
+        - name: Generate self-signed classical RSA certificate
+          community.crypto.x509_certificate:
+            path: "{{ pqc_seed_cert_dir }}/{{ inventory_hostname }}.pem"
+            csr_path: /tmp/{{ inventory_hostname }}.csr
+            privatekey_path: "{{ pqc_seed_key_dir }}/{{ inventory_hostname }}.key"
+            provider: selfsigned
+            selfsigned_not_after: "+365d"
+            mode: "0644"
+
+        - name: Remove the CSR scratch file
+          ansible.builtin.file:
+            path: /tmp/{{ inventory_hostname }}.csr
+            state: absent
+
+        - name: Deploy nginx vhost with TLS 1.2 and the classical certificate
+          ansible.builtin.copy:
+            dest: "{{ pqc_seed_nginx_conf }}"
+            mode: "0644"
+            content: |
+              # PQC demo seeded vhost: classical certificate, TLS 1.2 allowed.
+              # Fails pqc_nginx_tls13 and pqc_nginx_cert_<hash> by design.
+              server {
+                  listen 443 ssl;
+                  server_name {{ inventory_hostname }};
+
+                  ssl_certificate     {{ pqc_seed_cert_dir }}/{{ inventory_hostname }}.pem;
+                  ssl_certificate_key {{ pqc_seed_key_dir }}/{{ inventory_hostname }}.key;
+                  ssl_protocols       TLSv1.2;
+              }
+          register: _seed_nginx_conf
+
+        - name: Validate nginx configuration
+          ansible.builtin.command:
+            cmd: nginx -t
+          changed_when: false
+          failed_when: _nginx_test.rc != 0
+          register: _nginx_test
+
+        - name: Enable and reload nginx
+          ansible.builtin.systemd:
+            name: nginx
+            state: reloaded
+            enabled: true
+
+        - name: Deploy sshd drop-in with classical-only KEX
+          ansible.builtin.copy:
+            dest: "{{ pqc_seed_sshd_dropin }}"
+            mode: "0600"
+            content: |
+              # PQC demo seeded state: classical key exchange only.
+              # Additive list of RHEL 9 default algorithms; fails the
+              # pqc_sshd_kex_* rules by design.
+              KexAlgorithms {{ pqc_seed_kex_algorithms | join(',') }}
+          register: _seed_sshd_conf
+
+        - name: Validate sshd configuration
+          ansible.builtin.command:
+            cmd: sshd -t
+          changed_when: false
+          failed_when: _sshd_test.rc != 0
+          register: _sshd_test
+
+        - name: Reload sshd to apply the seeded KEX
+          ansible.builtin.systemd:
+            name: sshd
+            state: reloaded
+          when: _seed_sshd_conf.changed
+
+        - name: Read the active crypto-policy
+          ansible.builtin.command:
+            cmd: update-crypto-policies --show
+          changed_when: false
+          register: _current_policy
+
+        - name: Set crypto-policy to DEFAULT without a PQC subpolicy
+          ansible.builtin.command:
+            cmd: update-crypto-policies --set DEFAULT
+          when: _current_policy.stdout | trim != 'DEFAULT'
+
+        - name: Ensure the RPM multisig plugin is absent
+          ansible.builtin.package:
+            name:
+              - dnf-plugin-multisig
+              - pqrpm
+            state: absent
+
+    - name: Summarize the seeded state
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} seeded with profile {{ pqc_seed_profile }}.
+          Verify with the PQC Discovery job template before demoing.

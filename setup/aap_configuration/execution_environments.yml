@@ -1,0 +1,14 @@
+---
+# Execution environment record for the PQC demo.
+#
+# Build the image first (setup/ee/execution-environment.yml) and push it
+# to a registry the platform can reach, then adjust the image reference
+# below. The name is what job templates reference.
+
+controller_execution_environments:
+  - name: PQC Demo EE
+    description: >-
+      pqc.ansible discovery and remediation, network collections for cEOS,
+      community.crypto for fleet seeding.
+    image: quay.io/example/pqc-ao-ee:latest
+    organization: Default

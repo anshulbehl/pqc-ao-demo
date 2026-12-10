@@ -1,0 +1,116 @@
+---
+# Reset the demo fleet to its pre-remediation state so the demo can rerun.
+#
+# Removes everything the pqc.ansible remediation roles and the demo seeding
+# write, and nothing else:
+#   - the PQC crypto-policy subpolicy (strips ':PQC' from the active policy)
+#   - the SSH KEX hardening drop-in (/etc/ssh/sshd_config.d/50-pqc-hardening.conf)
+#   - the SSH KEX seed drop-in (/etc/ssh/sshd_config.d/50-pqc-seed.conf)
+#   - the nginx TLS snippet (/etc/nginx/conf.d/pqc-tls.conf)
+#   - the nginx seed vhost (/etc/nginx/conf.d/pqc-demo.conf)
+#   - the seeded classical demo certificate and key (pqc-demo.*)
+#
+# Safe to rerun, including on a host that was never remediated or seeded.
+# Pair with the PQC Report Archive job in clean mode to reset the published
+# report sets as well.
+#
+# Optional extra vars:
+#   pqc_revert_cert_files: false skips the seeded certificate removal
+#   pqc_seed_cert_dir:    /etc/pki/tls/certs
+#   pqc_seed_key_dir:     /etc/pki/tls/private
+#
+# Based on the upstream pqc.ansible demo revert (nmartins0611, GPL-3.0).
+
+- name: Revert PQC remediation and seeded demo state
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Apply default seed directories and the cert flag when not passed
+      ansible.builtin.set_fact:
+        pqc_seed_cert_dir: "{{ pqc_seed_cert_dir | default('/etc/pki/tls/certs') }}"
+        pqc_seed_key_dir: "{{ pqc_seed_key_dir | default('/etc/pki/tls/private') }}"
+        pqc_revert_cert_files: "{{ pqc_revert_cert_files | default(true) | bool }}"
+
+    - name: Read the active crypto-policy
+      ansible.builtin.command:
+        cmd: update-crypto-policies --show
+      register: _active_policy
+      changed_when: false
+      failed_when: false
+
+    - name: Strip the PQC subpolicy from the active crypto-policy
+      ansible.builtin.command:
+        cmd: "update-crypto-policies --set {{ _active_policy.stdout | trim | regex_replace(':PQC', '') }}"
+      when:
+        - _active_policy.rc == 0
+        - "'PQC' in _active_policy.stdout"
+      register: _policy_reset
+      changed_when: "'Setting system policy' in (_policy_reset.stdout | default(''))"
+      notify: Restart sshd after revert
+
+    - name: Remove the SSH KEX drop-ins
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/ssh/sshd_config.d/50-pqc-hardening.conf
+        - /etc/ssh/sshd_config.d/50-pqc-seed.conf
+      register: _sshd_dropins_removed
+      notify: Restart sshd after revert
+
+    - name: Check for an nginx installation
+      ansible.builtin.command:
+        cmd: command -v nginx
+      register: _nginx_present
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the nginx TLS snippet and seed vhost
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/nginx/conf.d/pqc-tls.conf
+        - /etc/nginx/conf.d/pqc-demo.conf
+      register: _nginx_confs_removed
+
+    - name: Validate nginx after removing the files
+      ansible.builtin.command:
+        cmd: nginx -t
+      changed_when: false
+      failed_when: false
+      when:
+        - _nginx_present.rc == 0
+        - _nginx_confs_removed is changed
+
+    - name: Reload nginx after removing the files
+      ansible.builtin.systemd:
+        name: nginx
+        state: reloaded
+      when:
+        - _nginx_present.rc == 0
+        - _nginx_confs_removed is changed
+
+    - name: Remove the seeded demo certificate and key
+      when: pqc_revert_cert_files | bool
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ pqc_seed_cert_dir }}/pqc-demo.pem"
+        - "{{ pqc_seed_cert_dir }}/pqc-demo.csr"
+        - "{{ pqc_seed_key_dir }}/pqc-demo-key.pem"
+
+    - name: Show the reverted state
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} reverted to pre-remediation state.
+          Certificates removed: {{ pqc_revert_cert_files | bool }}.
+
+  handlers:
+    - name: Restart sshd after revert
+      ansible.builtin.systemd:
+        name: sshd
+        state: restarted

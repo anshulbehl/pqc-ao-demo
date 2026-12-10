@@ -1,0 +1,91 @@
+---
+# PQC remediation wrapper (servers) for Ansible Automation Orchestrator.
+#
+# Applies the upstream pqc.ansible remediation roles and maps the demo
+# control variables onto them:
+#
+#   pqc_dry_run  true  assess only, change nothing (default). The preflight
+#                job runs this mode and publishes what would change, so the
+#                approval card carries dry-run evidence instead of an
+#                assertion.
+#                false apply the remediations
+#
+#   pqc_scope    which risk class to remediate, following the upstream rule
+#                metadata (aap_impact):
+#                  safe     nginx TLS only (aap_impact: safe). Applied
+#                           without approval.
+#                  caution  sshd KEX and crypto-policy (aap_impact:
+#                           caution). Approval-gated by the workflow.
+#                  all      both (default, single-shot use)
+#
+#   pqc_target   host pattern to remediate (default: all hosts the job
+#                template limit selects). Accepts any Ansible host pattern:
+#                names, comma lists, or groups.
+#
+# Every applied change is validated before it is kept (sshd -t, nginx -t),
+# per the upstream roles.
+#
+# Publishes through set_stats so AO workflow nodes can read what happened:
+#
+#   ${node.artifacts.pqc_remediation_hosts}    hosts that ran the play
+#   ${node.artifacts.pqc_remediation_results}  per-host role outcomes
+#   ${node.artifacts.pqc_staged_changes}       role outcomes not skipped
+#   ${node.artifacts.pqc_staged_hosts}         hosts with at least one
+#   ${node.artifacts.pqc_dry_run}              whether this run changed anything
+#   ${node.artifacts.pqc_scope}                risk class scope
+
+- name: PQC pre-remediation discovery
+  hosts: "{{ pqc_target | default('all') }}"
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: pqc.ansible.crypto_posture_snapshot
+
+- name: PQC remediation
+  hosts: "{{ pqc_target | default('all') }}"
+  become: true
+  gather_facts: true
+
+  vars:
+    remediate_crypto_dry_run: "{{ pqc_dry_run | default(true) | bool }}"
+    remediate_nginx_dry_run: "{{ pqc_dry_run | default(true) | bool }}"
+    remediate_sshd_dry_run: "{{ pqc_dry_run | default(true) | bool }}"
+
+  roles:
+    # Safe class per rules/pqc_readiness.yml: AAP connects over SSH, not
+    # nginx. Applied without approval.
+    - role: pqc.ansible.remediate_nginx_tls
+      when: pqc_scope | default('all') in ['safe', 'all']
+
+    # Caution class per rules/pqc_readiness.yml: SSH connectivity and
+    # system-wide crypto policy. Approval-gated by the workflow.
+    - role: pqc.ansible.remediate_sshd
+      when: pqc_scope | default('all') in ['caution', 'all']
+    - role: pqc.ansible.remediate_crypto_policy
+      when: pqc_scope | default('all') in ['caution', 'all']
+
+  post_tasks:
+    - name: Mark this host as remediated in this run
+      ansible.builtin.set_fact:
+        pqc_remediation_ran: true
+
+    - name: Record whether this host has staged changes
+      ansible.builtin.set_fact:
+        pqc_remediation_staged: >-
+          {{ [_r_crypto, _r_sshd, _r_nginx]
+             | map(attribute='state') | select('defined')
+             | select('in', ['dry_run', 'applied']) | list | length > 0 }}
+      vars:
+        _r_crypto: "{{ pqc_remediation_crypto | default({}) }}"
+        _r_sshd: "{{ pqc_remediation_sshd | default({}) }}"
+        _r_nginx: "{{ pqc_remediation_nginx | default({}) }}"
+
+- name: Publish remediation results to Orchestrator
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Aggregate and publish remediation artifacts
+      ansible.builtin.import_tasks: tasks/pqc_publish_remediation.yml

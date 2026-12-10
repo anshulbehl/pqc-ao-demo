@@ -1,0 +1,40 @@
+---
+# Configure the PQC demo resources on Ansible Automation Platform /
+# Automation Orchestrator as code, using infra.aap_configuration 4.12+
+# (dispatch role).
+#
+# Creates: project, inventory with a project-backed source on
+# setup/inventory/hosts.yml, execution environment record, and the job
+# templates from setup/aap_configuration/job_templates.yml.
+#
+# Usage:
+#   ansible-galaxy collection install infra.aap_configuration ansible.platform ansible.controller
+#   ansible-playbook setup/aap_configuration.yml \
+#     -e aap_hostname=https://aap.example.com \
+#     -e aap_username=admin \
+#     -e aap_password='<password>'
+#
+# Prerequisites that cannot be committed:
+#   - The machine credential named in credentials.yml must exist (or edit
+#     the name to match an existing one).
+#   - The execution environment image must be built (setup/ee/) and pushed
+#     to a registry the platform can reach, then referenced by the name in
+#     execution_environments.yml.
+#   - The project URL in projects.yml must point at your fork or clone of
+#     this repository, with a credential that can read it.
+
+- name: Configure PQC demo resources on the automation platform
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - aap_configuration/credentials.yml
+    - aap_configuration/execution_environments.yml
+    - aap_configuration/projects.yml
+    - aap_configuration/inventories.yml
+    - aap_configuration/inventory_sources.yml
+    - aap_configuration/job_templates.yml
+
+  roles:
+    - role: infra.aap_configuration.dispatch

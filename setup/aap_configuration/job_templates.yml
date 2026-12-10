@@ -1,0 +1,130 @@
+---
+# Job templates for the PQC demo.
+#
+# Artifact contract reminder: AO reads job output only through set_stats.
+# The discovery and remediation wrappers publish their artifacts; the
+# notify template receives its values as extra vars from workflow nodes.
+#
+# Templates:
+#   PQC Discovery (Servers)   read-only scan, publishes fleet artifacts
+#   PQC Remediate (Servers)   collection remediation roles, dry-run and
+#                             risk-class scope control (pqc_dry_run,
+#                             pqc_scope)
+#   PQC Preflight (Dry-run)   caution-class dry run, publishes staged
+#                             change evidence for the approval card
+#   PQC Verify (Rescan)       same scan playbook, run against a batch limit
+#   PQC Notify                Mattermost notification, mode-driven
+#   PQC Readiness Report      per-server readiness report renderer; playbook
+#                             lives in the pqc.ansible project
+#                             (playbooks/readiness_report.yml)
+#
+# The network templates (PQC Discovery (Network), PQC Remediate (Network))
+# are added with the network phase.
+
+controller_templates:
+
+  - name: PQC Discovery (Servers)
+    description: >-
+      Read-only PQC posture scan of the server fleet. Publishes fleet
+      score, failing findings, and host context through set_stats.
+    job_type: run
+    inventory: PQC Demo Inventory
+    project: PQC AO Demo
+    playbook: setup/playbooks/pqc_discover.yml
+    execution_environment: PQC Demo EE
+    credentials:
+      - PQC Demo Machine Credential
+    limit: servers
+    extra_vars:
+      # Optional per-host CBOM JSON output directory on the execution node.
+      pqc_report_dir: ""
+
+  - name: PQC Remediate (Servers)
+    description: >-
+      Apply remediations from the pqc.ansible collection, scoped by risk
+      class. pqc_scope safe applies nginx TLS only (no approval needed);
+      caution applies sshd KEX and crypto-policy (approval-gated by the
+      workflow); all applies both. Validates with sshd -t and nginx -t
+      before keeping any change. Set pqc_dry_run false to apply.
+    job_type: run
+    inventory: PQC Demo Inventory
+    project: PQC AO Demo
+    playbook: setup/playbooks/pqc_remediate.yml
+    execution_environment: PQC Demo EE
+    credentials:
+      - PQC Demo Machine Credential
+    limit: servers
+    ask_variables_on_launch: true
+    extra_vars:
+      pqc_dry_run: true
+      pqc_scope: all
+
+  - name: PQC Preflight (Dry-run)
+    description: >-
+      Dry run of the caution-class remediations (sshd KEX, crypto-policy).
+      Changes nothing. Publishes what would change (staged change and host
+      counts) so the approval card in the V2 workflow carries dry-run
+      evidence instead of an assertion.
+    job_type: run
+    inventory: PQC Demo Inventory
+    project: PQC AO Demo
+    playbook: setup/playbooks/pqc_remediate.yml
+    execution_environment: PQC Demo EE
+    credentials:
+      - PQC Demo Machine Credential
+    limit: servers
+    ask_variables_on_launch: true
+    extra_vars:
+      pqc_dry_run: true
+      pqc_scope: caution
+
+  - name: PQC Verify (Rescan)
+    description: >-
+      Post-remediation verification scan. Same playbook as discovery;
+      launch with a limit matching the remediated batch.
+    job_type: run
+    inventory: PQC Demo Inventory
+    project: PQC AO Demo
+    playbook: setup/playbooks/pqc_discover.yml
+    execution_environment: PQC Demo EE
+    credentials:
+      - PQC Demo Machine Credential
+    limit: servers
+    ask_limit_on_launch: true
+
+  - name: PQC Readiness Report
+    description: >-
+      Render the per-server PQC readiness report from the prioritizer and
+      confidence reviewer outputs. The playbook joins both AI outputs per
+      host, verifies them (invented hosts, confidence bounds), renders HTML
+      and Markdown, and publishes the readiness artifacts through set_stats.
+      Runs on localhost, so it needs no inventory or machine credential.
+      NOTE: playbook lives in the pqc.ansible project
+      (playbooks/readiness_report.yml); point project at the AAP project
+      that carries that repository.
+    job_type: run
+    # Adjust to the AAP project that carries the pqc.ansible checkout.
+    project: PQC Collection
+    playbook: playbooks/readiness_report.yml
+    execution_environment: PQC Demo EE
+    ask_variables_on_launch: true
+    extra_vars:
+      pqc_report_dir: /tmp/pqc-reports
+
+  - name: PQC Notify
+    description: >-
+      Post a PQC status message to Mattermost. Mode and content arrive as
+      extra vars from the workflow nodes. Runs on localhost, so it needs
+      no inventory or machine credential.
+    job_type: run
+    project: PQC AO Demo
+    playbook: setup/playbooks/notify_mattermost.yml
+    execution_environment: PQC Demo EE
+    ask_variables_on_launch: true
+    extra_vars:
+      notify_mode: report
+      # Set these in your environment; the token should come from a
+      # credential-backed source, not from the committed defaults.
+      mattermost_instance: ""
+      mattermost_channel_id: ""
+      mattermost_token: ""

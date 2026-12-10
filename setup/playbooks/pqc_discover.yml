@@ -1,0 +1,91 @@
+---
+# PQC discovery wrapper (servers) for Ansible Automation Orchestrator.
+#
+# Wraps the upstream pqc.ansible collection:
+#   1. crypto_posture_snapshot role (read-only, agentless discovery)
+#   2. normalize_pqc module (CFF v1.0.0 findings + per-host compliance score)
+#   3. generate_cbom module (CycloneDX v1.6 CBOM, optional file output)
+#
+# AO reads job output only through set_stats. This playbook publishes the
+# fleet score, failing findings, and inventory context as artifacts that
+# downstream workflow nodes consume:
+#
+#   ${node.artifacts.pqc_fleet_score}           fleet compliance score, float
+#   ${node.artifacts.pqc_compliance_decision}   compliant | action_required
+#   ${node.artifacts.pqc_host_count}            number of hosts scanned
+#   ${node.artifacts.pqc_findings}              failing findings only, list
+#   ${node.artifacts.pqc_host_context}          per-host environment and role
+#   ${node.artifacts.pqc_summary_counts}        failing counts by severity
+#   ${node.artifacts.pqc_top_findings}          top failing rules, text
+#   ${node.artifacts.pqc_severity_high}         high severity count, flattened
+#   ${node.artifacts.pqc_severity_medium}       medium severity count, flattened
+#   ${node.artifacts.pqc_severity_low}          low severity count, flattened
+#   ${node.artifacts.pqc_manual_count}          manual remediation count, flattened
+#   ${node.artifacts.pqc_cbom_component_count}  total CBOM components found
+#
+# Artifact contract is documented in docs/plan/pqc-ao-demo-plan.md section 8.1
+# and in setup/README.md. The network discovery playbook
+# (pqc_discover_network.yml) publishes into the same keys so downstream
+# nodes cannot tell server and network findings apart.
+#
+# Findings carry the upstream rule metadata the AI triage and Switch routing
+# are built on: severity, disruption, aap_impact, aap_impact_reason, and the
+# remediation role mapping. Do not strip these fields.
+
+- name: PQC discovery on servers
+  hosts: all
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: pqc.ansible.crypto_posture_snapshot
+
+  tasks:
+    - name: Normalize crypto posture to Common Findings Format
+      pqc.ansible.normalize_pqc:
+        crypto_report: "{{ pqc_crypto_report }}"
+      register: pqc_normalized
+
+    - name: Keep per-host CFF results for the aggregation play
+      ansible.builtin.set_fact:
+        pqc_host_findings: "{{ pqc_normalized.findings }}"
+        pqc_host_summary: "{{ pqc_normalized.summary }}"
+
+- name: Aggregate fleet results and publish Orchestrator artifacts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    # Finding source tag. The network playbook uses 'network'; downstream
+    # nodes use this field to tell server and network findings apart.
+    pqc_source: linux
+
+    # Optional. When set to a writable directory, one CycloneDX v1.6 CBOM
+    # JSON file per host is written there. Empty disables file output; the
+    # component count is still computed and published.
+    pqc_report_dir: ""
+
+    # Inventory group to environment and service role mapping. The AO
+    # enrichment script and the AI prioritizer rank on these fields, so the
+    # demo inventory must use these group names (setup/inventory/).
+    pqc_group_environment_map:
+      prod-web:
+        environment: production
+        service_role: web
+      prod-db:
+        environment: production
+        service_role: database
+      dev:
+        environment: development
+        service_role: general
+      dev-web:
+        environment: development
+        service_role: web
+      network-edge:
+        environment: production
+        service_role: network-edge
+
+  tasks:
+    - name: Aggregate and publish fleet artifacts
+      ansible.builtin.import_tasks: tasks/pqc_publish_artifacts.yml

@@ -1,0 +1,70 @@
+---
+# Execution Environment for the PQC AO demo.
+#
+# Canonical source is pqc.ansible ee/execution-environment.yml at
+# https://github.com/ansible-tmm/pqc.ansible (pin 0a5cdb3). This file tracks
+# it, adding only what the AO demo layers:
+#   - ansible.netcommon + arista.eos for network device snapshot/remediation
+#   - community.crypto for fleet seeding (self-signed certs)
+#   - builder pin updated to ansible-tmm (was nmartins0611)
+#
+# Build (x86_64, works on Apple Silicon via emulation):
+#   pip install ansible-builder
+#   podman login quay.io   # or registry.redhat.io
+#   BUILDAH_LAYERS=false ansible-builder build -f setup/ee/execution-environment.yml -t pqc-ao-ee:latest --platform linux/amd64 -v3
+#   # newer ansible-builder (2024+) names flag --platform, older podman fallback:
+#   # podman build --platform linux/amd64 -f Containerfile -t pqc-ao-ee:latest context/
+#
+# Push:
+#   podman tag pqc-ao-ee:latest quay.io/<you>/pqc-ao-ee:0a5cdb3
+#   podman push quay.io/<you>/pqc-ao-ee:0a5cdb3
+#   # In AAP → Execution Environments → pqc-ansible-ee → edit Image to new tag → Save
+#
+# Requires: ansible-builder + podman, registry.redhat.io pull secret logged
+# in (podman login registry.redhat.io). On Apple Silicon podman machine must
+# allow amd64 emulation (AppleHV, default on podman 5+).
+
+version: 3
+
+build_arg_defaults:
+  ANSIBLE_GALAXY_CLI_COLLECTION_OPTS: '--pre'
+
+options:
+  package_manager_path: /usr/bin/microdnf
+
+images:
+  base_image:
+    name: registry.redhat.io/ansible-automation-platform-26/ee-minimal-rhel9:latest
+
+dependencies:
+  galaxy: requirements.yml
+  python:
+    - hvac>=2.1.0
+    - pywinrm>=0.4.3
+  system: []
+
+additional_build_steps:
+  prepend_base:
+    - RUN microdnf install -y python3-pip python3-setuptools && python3 -m ensurepip --upgrade || true
+  prepend_final:
+    - ENV PYCMD=/usr/bin/python3.12
+  append_final:
+    - RUN curl -sSL -o /usr/local/bin/opa https://openpolicyagent.org/downloads/v1.0.0/opa_linux_amd64_static && chmod 0755 /usr/local/bin/opa
+    - >-
+      RUN opa version
+      2>/dev/null || echo 'OPA: not installed (optional; CBOM policy_engine=opa needs it)'
+    - RUN echo "=== PQC Ansible EE Build Info ==="
+    - >-
+      RUN python3 -c
+      "import OpenSSL; print('pyOpenSSL:', OpenSSL.__version__)"
+      2>/dev/null || echo 'pyOpenSSL: not installed (optional)'
+    - >-
+      RUN python3 -c
+      "import winrm; print('pywinrm:', winrm.__version__)"
+      2>/dev/null || echo 'pywinrm: not installed (required for Windows discovery)'
+    - >-
+      RUN ansible-galaxy collection list pqc.ansible
+      2>/dev/null || echo 'Collection: install via requirements.yml'
+    - >-
+      RUN ansible-galaxy collection list ansible.windows
+      2>/dev/null || echo 'Collection: install via requirements.yml'

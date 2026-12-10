@@ -1,0 +1,215 @@
+---
+# PQC notification playbook for Ansible Automation Orchestrator.
+#
+# Posts a formatted PQC status message to Mattermost. AO workflow nodes
+# call this job template with extra_vars carrying the artifacts from the
+# discovery job and any AI step output.
+#
+# Extra vars (all optional; defaults noted):
+#   notify_mode            compliant | report | summary | manual_backlog | denied |
+#                          readiness | campaign
+#                          (default: report)
+#   mattermost_instance    base URL, for example https://mattermost.example.com
+#   mattermost_token       bot personal access token (required)
+#   mattermost_channel_id  channel to post into (required)
+#   pqc_fleet_score        fleet compliance score (default: unknown)
+#   pqc_failing_findings   total failing findings
+#   pqc_severity_high      failing findings with severity high
+#   pqc_severity_medium    failing findings with severity medium
+#   pqc_severity_low       failing findings with severity low
+#   pqc_manual_count       findings that need manual remediation
+#   pqc_top_findings       short text list of top failing rules (report mode)
+#   pqc_exec_summary       AI-written executive summary (summary mode)
+#   pqc_before_score       score before remediation (summary mode)
+#   pqc_manual_backlog     labeled manual backlog text (summary mode)
+#
+#   Readiness mode (per-server readiness report workflow):
+#   pqc_plan_decision            AI decision (remediate | compliant)
+#   pqc_plan_estate_overview     prioritizer estate overview text
+#   pqc_readiness_server_lines   one summary line per server, from the
+#                                readiness report artifacts
+#   pqc_readiness_overall_confidence reviewer overall confidence
+#   pqc_readiness_host_count     servers in the report
+#   pqc_readiness_risk_acceptable reviewer risk_acceptable verdict
+#   pqc_readiness_report_html    path of the HTML report on the execution node
+#
+#   Campaign mode (two-pass confidence workflow, final report):
+#   pqc_before_score             fleet score before remediation
+#   pqc_fleet_score              fleet score after remediation
+#   pqc_before_confidence        pass-1 reviewer overall confidence
+#   pqc_after_confidence         pass-2 reviewer overall confidence
+#   pqc_risk_acceptable          pass-2 reviewer risk_acceptable verdict
+#   pqc_hallucination_flag       pass-2 reviewer hallucination_flag
+#   pqc_readiness_server_lines   per-server readiness lines (pass-2 report)
+#   pqc_top_findings             residual top failing rules after the campaign
+#   pqc_manual_count             findings that still need manual remediation
+#   pqc_plan_estate_overview     pass-2 prioritizer estate overview text
+#
+# The play deliberately does not redeclare these names in vars: a var whose
+# definition references itself ("x: {{ x | default(...) }}") recurses
+# forever when the caller omits the extra var. Defaults are applied at the
+# point of use instead.
+
+- name: Notify Mattermost, PQC status
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    _titles:
+      compliant: "PQC Fleet Compliance Report"
+      report: "PQC Fleet Compliance Report, Action Required"
+      summary: "PQC Remediation Campaign Summary"
+      manual_backlog: "PQC Manual Remediation Backlog"
+      denied: "PQC Remediation Deferred by Approver"
+      readiness: "PQC Server Readiness Report"
+      campaign: "PQC Two-Pass Campaign Report"
+
+    _colors:
+      compliant: "#37872d"
+      report: "#ee0000"
+      summary: "#37872d"
+      manual_backlog: "#f0ab00"
+      denied: "#f0ab00"
+      readiness: "#f0ab00"
+      campaign: "#37872d"
+
+  tasks:
+    - name: Validate notification mode
+      ansible.builtin.assert:
+        that:
+          - notify_mode | default('report') in _titles.keys() | list
+        fail_msg: >-
+          notify_mode must be one of compliant, report, summary,
+          manual_backlog, denied, readiness, or campaign.
+          Got {{ notify_mode | default('report') }}.
+
+    - name: Validate Mattermost settings
+      ansible.builtin.assert:
+        that:
+          - mattermost_instance | default('') | length > 0
+          - mattermost_token | default('') | length > 0
+          - mattermost_channel_id | default('') | length > 0
+        fail_msg: >-
+          mattermost_instance, mattermost_token, and mattermost_channel_id
+          extra vars are required.
+
+    - name: Set the notification mode
+      ansible.builtin.set_fact:
+        _mode: "{{ notify_mode | default('report') }}"
+
+    - name: Compose the report-mode field set
+      when: _mode in ['report', 'compliant']
+      ansible.builtin.set_fact:
+        _fields:
+          - title: "Fleet PQC readiness score"
+            value: "{{ pqc_fleet_score | default('unknown') }} percent"
+            short: true
+          - title: "Failing findings"
+            value: "{{ pqc_failing_findings | default('0') }} (high {{ pqc_severity_high | default('0') }}, medium {{ pqc_severity_medium | default('0') }}, low {{ pqc_severity_low | default('0') }})"
+            short: true
+          - title: "Manual remediation items"
+            value: "{{ pqc_manual_count | default('0') }}"
+            short: true
+          - title: "Top failing rules"
+            value: "{{ pqc_top_findings | default('See the workflow run detail for the full backlog.') }}"
+            short: false
+
+    - name: Compose the summary-mode field set
+      when: _mode == 'summary'
+      ansible.builtin.set_fact:
+        _fields:
+          - title: "Score movement"
+            value: "{{ pqc_before_score | default('unknown') }} to {{ pqc_fleet_score | default('unknown') }} percent"
+            short: true
+          - title: "Manual remediation items"
+            value: "{{ pqc_manual_count | default('0') }}"
+            short: true
+          - title: "Executive summary"
+            value: "{{ pqc_exec_summary | default('No summary available.') }}"
+            short: false
+          - title: "Manual backlog"
+            value: "{{ pqc_manual_backlog | default('No manual backlog recorded.') }}"
+            short: false
+
+    - name: Compose the readiness field set
+      when: _mode == 'readiness'
+      ansible.builtin.set_fact:
+        _fields:
+          - title: "AI decision"
+            value: "{{ pqc_plan_decision | default('unknown') }}"
+            short: true
+          - title: "Overall confidence"
+            value: "{{ pqc_readiness_overall_confidence | default('not scored') }} / 100"
+            short: true
+          - title: "Servers assessed"
+            value: "{{ pqc_readiness_host_count | default('unknown') }}"
+            short: true
+          - title: "Risk acceptable"
+            value: "{{ pqc_readiness_risk_acceptable | default('unknown') | string | lower }}"
+            short: true
+          - title: "Per-server readiness"
+            value: "{{ pqc_readiness_server_lines | default([]) | join('\n') if pqc_readiness_server_lines is defined else 'No server lines published.' }}"
+            short: false
+          - title: "Estate overview"
+            value: "{{ pqc_plan_estate_overview | default('No estate overview available.') | truncate(1000) }}"
+            short: false
+
+    - name: Compose the campaign field set
+      when: _mode == 'campaign'
+      ansible.builtin.set_fact:
+        _fields:
+          - title: "Score movement"
+            value: "{{ pqc_before_score | default('unknown') }} to {{ pqc_fleet_score | default('unknown') }} percent"
+            short: true
+          - title: "AI confidence movement"
+            value: "{{ pqc_before_confidence | default('not scored') }} to {{ pqc_after_confidence | default('not scored') }} / 100"
+            short: true
+          - title: "Risk acceptable (after)"
+            value: "{{ pqc_risk_acceptable | default('unknown') | string | lower }}"
+            short: true
+          - title: "Hallucination flag (after)"
+            value: "{{ pqc_hallucination_flag | default('unknown') | string | lower }}"
+            short: true
+          - title: "Residual top failing rules"
+            value: "{{ pqc_top_findings | default('None published; see the workflow run detail.') }}"
+            short: false
+          - title: "Per-server readiness (after)"
+            value: "{{ pqc_readiness_server_lines | default([]) | join('\n') if pqc_readiness_server_lines is defined else 'No server lines published.' }}"
+            short: false
+          - title: "Manual remediation items remaining"
+            value: "{{ pqc_manual_count | default('0') }}"
+            short: true
+          - title: "Estate overview (after)"
+            value: "{{ pqc_plan_estate_overview | default('No estate overview available.') | truncate(1000) }}"
+            short: false
+
+    - name: Compose the backlog and denial field set
+      when: _mode in ['manual_backlog', 'denied']
+      ansible.builtin.set_fact:
+        _fields:
+          - title: "Fleet PQC readiness score"
+            value: "{{ pqc_fleet_score | default('unknown') }} percent"
+            short: true
+          - title: "Deferred items"
+            value: "{{ pqc_top_findings | default(pqc_manual_backlog | default('Deferred by the approver. See the workflow run detail.')) }}"
+            short: false
+
+    - name: Post PQC status message to Mattermost
+      ansible.builtin.uri:
+        url: "{{ mattermost_instance }}/api/v4/posts"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ mattermost_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          channel_id: "{{ mattermost_channel_id }}"
+          message: "**{{ _titles[_mode] }}**"
+          props:
+            attachments:
+              - color: "{{ _colors[_mode] }}"
+                title: "{{ 'PQC readiness, overall confidence ' ~ (pqc_readiness_overall_confidence | default('not scored')) ~ '/100' if _mode == 'readiness' else 'PQC readiness: ' ~ (pqc_fleet_score | default('unknown')) ~ ' percent' }}"
+                fields: "{{ _fields }}"
+                footer: "PQC Discovery and Remediation on Automation Orchestrator"
+        status_code: [200, 201]

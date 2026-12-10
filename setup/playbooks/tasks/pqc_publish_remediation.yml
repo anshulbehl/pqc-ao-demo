@@ -1,0 +1,66 @@
+---
+# Remediation result aggregation and set_stats publishing for the PQC
+# remediation wrapper. Kept as a shared task file so the local test
+# harness can exercise the counting logic without managed hosts.
+#
+# Required inputs (facts on the remediated hosts, set by the remediation
+# play):
+#   pqc_remediation_ran     true on hosts that ran the play
+#   pqc_remediation_staged  true on hosts with at least one dry_run or
+#                           applied role outcome
+#   pqc_remediation_crypto  upstream role result fact
+#   pqc_remediation_sshd    upstream role result fact
+#   pqc_remediation_nginx   upstream role result fact
+#
+# Required vars (set by the calling play or job template extra vars):
+#   pqc_dry_run  bool
+#   pqc_scope    safe | caution | all
+#
+# Emits set_stats artifacts:
+#   pqc_remediation_hosts, pqc_remediation_results,
+#   pqc_staged_changes, pqc_staged_hosts, pqc_dry_run, pqc_scope
+
+- name: Collect per-host remediation outcomes
+  ansible.builtin.set_fact:
+    pqc_remediation_results: >-
+      {{ pqc_remediation_results | default({})
+         | combine({item: {
+             'crypto_policy': hostvars[item].pqc_remediation_crypto | default({}),
+             'sshd': hostvars[item].pqc_remediation_sshd | default({}),
+             'nginx': hostvars[item].pqc_remediation_nginx | default({})
+           }}) }}
+  # Only hosts that actually ran the remediation play, so a scoped or
+  # batch run reports only the hosts in scope.
+  loop: "{{ groups['all'] | difference(['localhost']) }}"
+  when: hostvars[item].pqc_remediation_ran | default(false)
+
+- name: Count hosts with staged changes
+  ansible.builtin.set_fact:
+    pqc_staged_hosts: >-
+      {{ pqc_staged_hosts | default(0) | int + 1
+         if hostvars[item].pqc_remediation_staged | default(false)
+         else pqc_staged_hosts | default(0) | int }}
+  loop: "{{ pqc_remediation_results | default({}) | dict2items | map(attribute='key') | list }}"
+
+- name: Count staged role outcomes
+  ansible.builtin.set_fact:
+    pqc_staged_changes: >-
+      {{ pqc_staged_changes | default(0) | int
+         + (_states | select('in', ['dry_run', 'applied']) | list | length) }}
+  loop: "{{ pqc_remediation_results | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    _states: >-
+      {{ item.value | dict2items | map(attribute='value.state')
+         | select('defined') | list }}
+
+- name: Publish remediation artifacts
+  ansible.builtin.set_stats:
+    data:
+      pqc_dry_run: "{{ pqc_dry_run | default(true) | bool }}"
+      pqc_scope: "{{ pqc_scope | default('all') }}"
+      pqc_remediation_hosts: "{{ pqc_remediation_results | default({}) | dict2items | map(attribute='key') | list }}"
+      pqc_remediation_results: "{{ pqc_remediation_results | default({}) }}"
+      pqc_staged_changes: "{{ pqc_staged_changes | default(0) | int }}"
+      pqc_staged_hosts: "{{ pqc_staged_hosts | default(0) | int }}"

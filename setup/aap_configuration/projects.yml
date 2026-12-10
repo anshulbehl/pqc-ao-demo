@@ -1,0 +1,16 @@
+---
+# Project for the PQC demo playbooks.
+#
+# Adjust scm_url to your fork or clone of this repository. The project
+# credential must be able to read that repository; if it is public,
+# scm_credential can be removed.
+
+controller_projects:
+  - name: PQC AO Demo
+    description: PQC discovery, AI triage, and governed remediation demo content
+    organization: Default
+    scm_type: git
+    scm_url: https://github.com/example/pqc-ao-demo.git
+    scm_branch: main
+    scm_clean: true
+    # scm_credential: Git credential name, if the repository is private

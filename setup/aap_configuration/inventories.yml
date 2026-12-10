@@ -1,0 +1,12 @@
+---
+# Inventory for the PQC demo.
+#
+# The inventory content itself lives in setup/inventory/hosts.yml in this
+# repository and is loaded through the project-backed inventory source
+# defined in inventory_sources.yml. Group names in that file are
+# load-bearing (environment and service role derivation).
+
+controller_inventories:
+  - name: PQC Demo Inventory
+    description: Mixed estate of seeded RHEL servers and cEOS network devices
+    organization: Default

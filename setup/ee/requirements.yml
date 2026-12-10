@@ -1,0 +1,17 @@
+---
+# EE bake. pqc.ansible 1.0.0 on Galaxy lacks profiles/* (added on main
+# 0a5cdb3). For AO demo we need main, so pin via git until next release.
+# Pure pqc.ansible repo keeps this list empty; that warning about shadowing
+# applies to its own auto-install, not to this downstream EE which vendors
+# the collection.
+collections:
+  - name: https://github.com/ansible-tmm/pqc.ansible.git
+    type: git
+    version: 0a5cdb3
+  - name: community.crypto
+  - name: ansible.posix
+  - name: community.general
+  - name: community.hashi_vault
+  - name: ansible.windows
+  - name: ansible.netcommon
+  - name: arista.eos

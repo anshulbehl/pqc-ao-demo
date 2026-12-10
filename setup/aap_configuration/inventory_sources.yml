@@ -1,0 +1,12 @@
+---
+# Project-backed inventory source: setup/inventory/hosts.yml is the single
+# source of truth for hosts and groups, kept in git with the demo content.
+
+controller_inventory_sources:
+  - name: PQC Demo Fleet
+    inventory: PQC Demo Inventory
+    source: scm
+    source_project: PQC AO Demo
+    source_path: setup/inventory/hosts.yml
+    overwrite: true
+    update_on_launch: true

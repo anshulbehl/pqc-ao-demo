@@ -1,0 +1,18 @@
+# Local test environment
+.venv/
+
+# Mock Mattermost received payload (test output)
+tests/mock_mattermost_received.json
+
+# Ansible
+*.retry
+
+# Kept out of the public AAP sync repo. The AAP project needs only
+# README.md and setup/; everything else is internal build material.
+docs/
+workflows/
+tests/
+context/
+.claude/
+.openchamber/
+CLAUDE.md

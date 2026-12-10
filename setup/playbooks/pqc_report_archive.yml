@@ -1,0 +1,134 @@
+---
+# Keep every PQC report set browsable in its own phase directory on the
+# report host, and reset the report root between demo runs.
+#
+# discover_and_qualify publishes fixed file names (profile-report.html,
+# profile-report.json, one CBOM per host, profiles/) into the report
+# server root. The next run, for example the post remediation rescan,
+# overwrites that set. This playbook moves the published set into a phase
+# directory before the next publish, so the post discovery and the post
+# remediation reports stay side by side:
+#
+#   http://<report host>:8080/                        latest published set
+#   http://<report host>:8080/discovery/...           archived phase sets
+#
+# Extra vars:
+#   pqc_report_archive_mode   archive | clean (default: archive)
+#                             archive moves the current set into the phase
+#                             directory; clean removes the phase directories
+#                             and the current set (full demo reset).
+#   pqc_report_archive_phase  phase directory name (default: discovery)
+#   pqc_report_archive_dir    report server root (default: /var/www/pqc-reports)
+#   pqc_report_archive_host   inventory host that serves the reports
+#                             (default: rhel02.neuromancer.io)
+#
+# Runs on the report host only and touches nothing outside
+# pqc_report_archive_dir. Safe to rerun, including when the root is empty.
+
+- name: Manage PQC report sets on the report host
+  hosts: "{{ pqc_report_archive_host | default('rhel02.neuromancer.io') }}"
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Validate the archive mode
+      ansible.builtin.assert:
+        that:
+          - pqc_report_archive_mode | default('archive') in ['archive', 'clean']
+        fail_msg: >-
+          pqc_report_archive_mode must be archive or clean. Got
+          {{ pqc_report_archive_mode | default('archive') }}.
+
+    - name: Check the report root
+      ansible.builtin.stat:
+        path: "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}"
+      register: _report_root
+
+    - name: Report when no report root exists yet
+      when: not _report_root.stat.exists
+      ansible.builtin.debug:
+        msg: >-
+          Report root {{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}
+          does not exist yet. Nothing to do; run the discovery job with the
+          report host set first.
+
+    - name: Clean the report root for a fresh demo run
+      when:
+        - _report_root.stat.exists
+        - pqc_report_archive_mode | default('archive') == 'clean'
+      block:
+        - name: List the report root contents
+          ansible.builtin.find:
+            paths: "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}"
+            file_type: any
+            hidden: true
+          register: _clean_items
+
+        - name: Remove the report root contents
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: "{{ _clean_items.files }}"
+          loop_control:
+            label: "{{ item.path }}"
+
+    - name: Archive the published report set
+      when:
+        - _report_root.stat.exists
+        - pqc_report_archive_mode | default('archive') == 'archive'
+      block:
+        - name: Find the published report set files and directories
+          ansible.builtin.find:
+            paths: "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}"
+            file_type: any
+            patterns:
+              - profile-report.html
+              - profile-report.json
+              - '*.cbom.json'
+              - drift.json
+              - profiles
+              - remediation
+          register: _report_items
+
+        - name: Report when there is nothing to archive
+          when: _report_items.files | length == 0
+          ansible.builtin.debug:
+            msg: >-
+              No published report set found under
+              {{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}.
+              Nothing archived.
+
+        - name: Create the phase directory
+          when: _report_items.files | length > 0
+          ansible.builtin.file:
+            path: "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}/{{ pqc_report_archive_phase | default('discovery') }}"
+            state: directory
+            mode: "0755"
+
+        - name: Move the published set into the phase directory
+          when: _report_items.files | length > 0
+          ansible.builtin.command:
+            cmd: >-
+              mv -f {{ item.path }}
+              {{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}/{{ pqc_report_archive_phase | default('discovery') }}/
+          loop: "{{ _report_items.files }}"
+          loop_control:
+            label: "{{ item.path }}"
+          changed_when: true
+
+        - name: Label the phase directory for nginx
+          when: _report_items.files | length > 0
+          ansible.builtin.command:
+            argv:
+              - restorecon
+              - -Rv
+              - "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}/{{ pqc_report_archive_phase | default('discovery') }}"
+          changed_when: false
+          failed_when: false
+
+    - name: Show the report sets now browsable
+      ansible.builtin.debug:
+        msg: >-
+          Report root {{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}
+          on {{ inventory_hostname }}. The latest published set is served at /,
+          archived phase sets are listed there by the nginx autoindex.

@@ -1,0 +1,195 @@
+---
+# Fleet aggregation and set_stats publishing, shared by the server and
+# network discovery playbooks so both publish identical artifact keys.
+#
+# Required inputs (facts on the scanned hosts, set by the discovery play):
+#   pqc_host_findings   list of CFF findings from normalize_pqc
+#   pqc_host_summary    per-host summary dict with compliance_score
+#   pqc_crypto_report   raw snapshot fact (only used for CBOM output)
+#
+# Required vars (set by the calling play):
+#   pqc_source              'linux' or 'network'
+#   pqc_group_environment_map  inventory group to context mapping
+#   pqc_report_dir          optional CBOM output directory, '' disables
+#
+# Emits set_stats artifacts:
+#   pqc_fleet_score, pqc_compliance_decision, pqc_host_count,
+#   pqc_findings, pqc_host_context, pqc_summary_counts, pqc_top_findings,
+#   pqc_failing_findings_count, pqc_severity_high, pqc_severity_medium,
+#   pqc_severity_low, pqc_manual_count, pqc_cbom_component_count
+
+- name: Set fleet host list
+  ansible.builtin.set_fact:
+    pqc_fleet_hosts: "{{ groups['all'] | difference(['localhost']) }}"
+
+- name: Collect per-host summaries
+  ansible.builtin.set_fact:
+    fleet_summaries: >-
+      {{ fleet_summaries | default([])
+         + [hostvars[item].pqc_host_summary | default({})] }}
+  loop: "{{ pqc_fleet_hosts }}"
+
+- name: Collect failing findings from every host
+  ansible.builtin.set_fact:
+    fleet_failing_findings: >-
+      {{ fleet_failing_findings | default([])
+         + (hostvars[item].pqc_host_findings | default([])
+            | selectattr('status', 'equalto', 'fail') | list) }}
+  loop: "{{ pqc_fleet_hosts }}"
+
+- name: Compact findings to the artifact contract fields
+  ansible.builtin.set_fact:
+    pqc_findings: >-
+      {{ pqc_findings | default([])
+         + [{
+              'rule_id': item.rule_id,
+              'title': item.title,
+              'severity': item.severity,
+              'category': item.category,
+              'disruption': item.disruption,
+              'aap_impact': item.aap_impact,
+              'aap_impact_reason': item.aap_impact_reason,
+              'host': item.host,
+              'source': pqc_source,
+              'automation': 'ansible' if item.remediation.available | default(false) else 'manual',
+              'role': item.remediation.role | default('')
+            }] }}
+  loop: "{{ fleet_failing_findings }}"
+  loop_control:
+    label: "{{ item.host }}: {{ item.rule_id }}"
+
+- name: Derive environment and service role from inventory groups
+  ansible.builtin.set_fact:
+    pqc_host_context: >-
+      {{ pqc_host_context | default({}) | combine({item: _ctx}) }}
+  vars:
+    # First group of the host that appears in the map wins. Fallback:
+    # parse the well-known prefixes (prod-<role>, dev, network-<role>).
+    _mapped: >-
+      {{ hostvars[item].group_names
+         | select('in', pqc_group_environment_map.keys() | list) | list
+         | map('extract', pqc_group_environment_map) | list }}
+    _fallback_ctx:
+      environment: >-
+        {{ 'production'
+           if hostvars[item].group_names | select('match', '^prod') | list | length > 0
+           else 'development' }}
+      service_role: >-
+        {{ (hostvars[item].group_names
+            | select('match', '^(prod-|dev-|network-)') | list | first
+            | default('general'))
+           | regex_replace('^(prod-|dev-|network-)', '') }}
+    # Business context from host variables, when the inventory carries it.
+    # The AI prioritizer uses these to name business services in the blast
+    # radius instead of bare hostnames. All optional.
+    _business_ctx:
+      service_owner: "{{ hostvars[item].service_owner | default('') }}"
+      criticality: "{{ hostvars[item].criticality | default('') }}"
+      cmdb_id: "{{ hostvars[item].cmdb_id | default('') }}"
+    _ctx: "{{ _mapped[0] | default(_fallback_ctx, true) | combine(_business_ctx) }}"
+  loop: "{{ pqc_fleet_hosts }}"
+
+- name: Default aggregates when a loop produced nothing
+  ansible.builtin.set_fact:
+    pqc_findings: "{{ pqc_findings | default([]) }}"
+    pqc_host_context: "{{ pqc_host_context | default({}) }}"
+
+- name: Compute fleet score and severity counts
+  ansible.builtin.set_fact:
+    pqc_fleet_score: >-
+      {{ ((_scores | sum) / (_scores | length)) | round(1)
+         if _scores | length > 0 else 0.0 }}
+    pqc_summary_counts:
+      failing_findings: "{{ pqc_findings | length }}"
+      failing_hosts: "{{ pqc_findings | map(attribute='host') | unique | list | length }}"
+      severity_high: "{{ pqc_findings | selectattr('severity', 'equalto', 'high') | list | length }}"
+      severity_medium: "{{ pqc_findings | selectattr('severity', 'equalto', 'medium') | list | length }}"
+      severity_low: "{{ pqc_findings | selectattr('severity', 'equalto', 'low') | list | length }}"
+      aap_impact_caution: "{{ pqc_findings | selectattr('aap_impact', 'equalto', 'caution') | list | length }}"
+      aap_impact_safe: "{{ pqc_findings | selectattr('aap_impact', 'equalto', 'safe') | list | length }}"
+      automation_manual: "{{ pqc_findings | selectattr('automation', 'equalto', 'manual') | list | length }}"
+  vars:
+    # Per-host compliance scores of hosts that produced a summary.
+    # Unreachable hosts contribute no score, only absent findings.
+    _scores: >-
+      {{ fleet_summaries | selectattr('compliance_score', 'defined')
+         | map(attribute='compliance_score') | map('float') | list }}
+
+- name: Generate per-host CBOMs and count components
+  when: pqc_report_dir | length > 0
+  block:
+    - name: Ensure report directory exists
+      ansible.builtin.file:
+        path: "{{ pqc_report_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Generate CycloneDX v1.6 CBOM per host
+      pqc.ansible.generate_cbom:
+        crypto_report: "{{ hostvars[item].pqc_crypto_report }}"
+        output_file: "{{ pqc_report_dir }}/cbom-{{ item }}.json"
+      register: pqc_cbom
+      loop: "{{ pqc_fleet_hosts }}"
+
+    - name: Count CBOM components across the fleet
+      ansible.builtin.set_fact:
+        pqc_cbom_component_count: >-
+          {{ pqc_cbom.results | map(attribute='cbom.components')
+             | map('length') | sum }}
+  rescue:
+    - name: Report CBOM generation failure without failing the scan
+      ansible.builtin.debug:
+        msg: >-
+          CBOM generation failed: {{ ansible_failed_result.msg | default('unknown error') }}.
+          Artifacts are still published without a component count.
+
+- name: Count failing findings per rule
+  ansible.builtin.set_fact:
+    _rule_counts: >-
+      {{ _rule_counts | default({})
+         | combine({item.rule_id: (_rule_counts | default({})).get(item.rule_id, 0) + 1}) }}
+  loop: "{{ pqc_findings }}"
+  loop_control:
+    label: "{{ item.rule_id }}"
+
+- name: Compute the routing decision and the top failing rules
+  ansible.builtin.set_fact:
+    # String on purpose: AO Switch conditions compare strings reliably
+    # (the proven pattern in the demos catalog), and set_stats artifacts
+    # may arrive as strings when jinja2_native is off.
+    pqc_compliance_decision: >-
+      {{ 'compliant' if pqc_fleet_score | float >= _threshold | float else 'action_required' }}
+    pqc_top_findings: >-
+      {%- set ns = namespace(items=[]) -%}
+      {%- for rule_id, count in _rule_counts | default({}) | dictsort | sort(attribute='1', reverse=True) -%}
+      {%- if loop.index <= _top_limit | int -%}
+      {%- set ns.items = ns.items + [rule_id ~ ' (' ~ count ~ ' host' ~ ('s' if count > 1 else '') ~ ')'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.items | join(', ') }}
+  vars:
+    # Inner names differ from the override names to avoid self-referencing
+    # var recursion. Override from the job template with
+    # pqc_compliance_threshold and pqc_top_findings_limit.
+    _threshold: "{{ pqc_compliance_threshold | default(80) }}"
+    _top_limit: "{{ pqc_top_findings_limit | default(5) }}"
+
+- name: Publish fleet artifacts to Orchestrator
+  ansible.builtin.set_stats:
+    data:
+      pqc_fleet_score: "{{ pqc_fleet_score | float }}"
+      pqc_compliance_decision: "{{ pqc_compliance_decision }}"
+      pqc_host_count: "{{ pqc_fleet_hosts | length }}"
+      pqc_findings: "{{ pqc_findings }}"
+      pqc_host_context: "{{ pqc_host_context }}"
+      pqc_summary_counts: "{{ pqc_summary_counts }}"
+      pqc_top_findings: "{{ pqc_top_findings }}"
+      # Flattened copies of the counts the workflow nodes pass to the
+      # notify job template: single-level artifact paths keep the AO
+      # expressions simple and provable.
+      pqc_failing_findings_count: "{{ pqc_summary_counts.failing_findings | int }}"
+      pqc_severity_high: "{{ pqc_summary_counts.severity_high | int }}"
+      pqc_severity_medium: "{{ pqc_summary_counts.severity_medium | int }}"
+      pqc_severity_low: "{{ pqc_summary_counts.severity_low | int }}"
+      pqc_manual_count: "{{ pqc_summary_counts.automation_manual | int }}"
+      pqc_cbom_component_count: "{{ pqc_cbom_component_count | default(0) | int }}"
