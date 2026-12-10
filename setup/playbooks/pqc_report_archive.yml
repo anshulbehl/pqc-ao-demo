@@ -13,13 +13,17 @@
 #   http://<report host>:8080/discovery/...           archived phase sets
 #
 # Extra vars:
-#   pqc_report_archive_mode   archive | clean (default: archive)
+#   pqc_report_archive_mode   archive | clean | fetch (default: archive)
 #                             archive moves the current set into the phase
 #                             directory, which always holds the latest set
 #                             of that phase: a rerun replaces it wholesale,
 #                             so move-after-move cannot fail on an existing
 #                             directory. clean removes the phase directories
-#                             and the current set (full demo reset).
+#                             and the current set (full demo reset). fetch
+#                             prints every profile report in the root and
+#                             the phase directories as base64 in the job
+#                             output, so the reports can be viewed from
+#                             anywhere that can reach the AAP UI.
 #   pqc_report_archive_phase  phase directory name (default: discovery)
 #   pqc_report_archive_dir    report server root (default: /var/www/pqc-reports)
 #   pqc_report_archive_host   required. Inventory hostname that serves the
@@ -50,9 +54,9 @@
     - name: Validate the archive mode
       ansible.builtin.assert:
         that:
-          - pqc_report_archive_mode | default('archive') in ['archive', 'clean']
+          - pqc_report_archive_mode | default('archive') in ['archive', 'clean', 'fetch']
         fail_msg: >-
-          pqc_report_archive_mode must be archive or clean. Got
+          pqc_report_archive_mode must be archive, clean, or fetch. Got
           {{ pqc_report_archive_mode | default('archive') }}.
 
     - name: Check the report root
@@ -162,6 +166,52 @@
               - "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}/{{ pqc_report_archive_phase | default('discovery') }}"
           changed_when: false
           failed_when: false
+
+    - name: Fetch the report sets into the job output
+      when:
+        - _report_root.stat.exists
+        - pqc_report_archive_mode | default('archive') == 'fetch'
+      block:
+        - name: Find every profile report under the report root
+          ansible.builtin.find:
+            paths: "{{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}"
+            patterns:
+              - profile-report.html
+              - profile-report.json
+            recurse: true
+            file_type: file
+          register: _fetch_items
+
+        - name: Report when there is nothing to fetch
+          when: _fetch_items.files | length == 0
+          ansible.builtin.debug:
+            msg: >-
+              No profile report files found under
+              {{ pqc_report_archive_dir | default('/var/www/pqc-reports') }}.
+
+        - name: Show the report file list
+          ansible.builtin.debug:
+            msg: "{{ _fetch_items.files | map(attribute='path') | list }}"
+
+        - name: Base64-encode each report file
+          when: _fetch_items.files | length > 0
+          ansible.builtin.command:
+            cmd: "base64 -w 0 {{ item.path }}"
+          changed_when: false
+          loop: "{{ _fetch_items.files }}"
+          loop_control:
+            label: "{{ item.path }}"
+          register: _fetch_b64
+
+        # One line per file: PQC_REPORT <path> <base64>. The base64 blob
+        # has no whitespace, so the line survives the job output pipeline.
+        - name: Print each report file for retrieval
+          when: _fetch_items.files | length > 0
+          ansible.builtin.debug:
+            msg: "PQC_REPORT {{ item.item.path }} {{ item.stdout }}"
+          loop: "{{ _fetch_b64.results }}"
+          loop_control:
+            label: "{{ item.item.path }}"
 
     - name: Show the report sets now browsable
       ansible.builtin.debug:
