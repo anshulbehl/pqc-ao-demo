@@ -179,6 +179,7 @@
               - profile-report.html
               - profile-report.json
               - exec-report.html
+              - '*.cbom.json'
             recurse: true
             file_type: file
           register: _fetch_items
